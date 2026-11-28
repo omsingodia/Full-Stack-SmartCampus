@@ -1,5 +1,5 @@
 import { io } from "socket.io-client";
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { BrowserRouter, Routes, Route, Link, Navigate, useNavigate, useLocation } from "react-router-dom";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { api, API_URL, json } from "./lib/api";
@@ -24,10 +24,48 @@ const identityOf = (u) =>
 function Shell({children}) {
   const {user,logout}=useAuth(); const loc=useLocation();
   const active = path => loc.pathname === path || (path !== "/" && loc.pathname.startsWith(path + "/"));
+  const isHome = loc.pathname === "/" && !user;
+  const headerRef = useRef(null);
+  const mainRef = useRef(null);
+  const [theme, setTheme] = useState(() => {
+    try {
+      return localStorage.getItem("campuscare_theme") === "daylight" ? "daylight" : "dusk";
+    } catch {
+      return "dusk";
+    }
+  });
+  const daylight = theme === "daylight";
+
+  useLayoutEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", daylight ? "#f2e9f8" : "#160f23");
+    try {
+      localStorage.setItem("campuscare_theme", theme);
+    } catch {
+      // The switch still works when browser storage is unavailable.
+    }
+  }, [theme, daylight]);
+
+  useLayoutEffect(() => {
+    if (!isHome) return;
+    const header = headerRef.current;
+    const main = mainRef.current;
+    const measureHeader = () => {
+      main.style.setProperty("--campus-header-height", `${header.getBoundingClientRect().height}px`);
+    };
+    measureHeader();
+    const observer = new ResizeObserver(measureHeader);
+    observer.observe(header);
+    return () => {
+      observer.disconnect();
+      main.style.removeProperty("--campus-header-height");
+    };
+  }, [isHome]);
+
   return <>
-    <header><div className="bar">
-      <Link className="brand" to={user?"/dashboard":"/"}>CAMPUSCARE</Link>
-      <nav>
+    <header ref={headerRef} className={isHome ? "campus-header campus-header-home" : "campus-header"}><div className="bar">
+      <Link className="brand" to={user?"/dashboard":"/"}><span className="campus-mark" aria-hidden="true">✦</span>CampusCare</Link>
+      <nav aria-label="Main navigation">
         {user ? <>
           <Link className={active("/dashboard")?"on":""} to="/dashboard">Dashboard</Link>
           <Link className={active("/lost-found")?"on":""} to="/lost-found">Lost & Found</Link>
@@ -44,12 +82,25 @@ function Shell({children}) {
           <Link className={active("/contact")?"on":""} to="/contact">Contact</Link>
           <Link className={active("/help")?"on":""} to="/help">Help</Link>
           <Link className={active("/register-campus")?"on":""} to="/register-campus">Register Campus</Link>
-          <Link className={active("/login")?"on":""} to="/login">Login / Sign up</Link>
+          <Link className={active("/login")?"on":""} to="/login">Log in</Link>
         </>}
       </nav>
+      <button
+        className="campus-theme-switch"
+        type="button"
+        role="switch"
+        aria-label="Daylight theme"
+        aria-checked={daylight}
+        onClick={() => setTheme(current => current === "dusk" ? "daylight" : "dusk")}
+      >
+        <span className="campus-theme-label" aria-hidden="true">{daylight ? "Daylight" : "Dusk"}</span>
+        <span className="campus-theme-track" aria-hidden="true">
+          <span className="campus-theme-knob">{daylight ? "☀" : "☾"}</span>
+        </span>
+      </button>
     </div></header>
-    <main>{children}</main>
-    {!user && <footer><div className="wrap"><div>CampusCare. One campus, everything in order.</div><div><Link to="/">Home</Link><Link to="/about">About</Link><Link to="/contact">Contact</Link></div></div></footer>}
+    <main ref={mainRef}>{children}</main>
+    {!user && <footer className="campus-footer"><div className="wrap"><strong>CampusCare</strong><div><Link to="/">Home</Link><Link to="/about">About</Link><Link to="/contact">Contact</Link></div></div></footer>}
   </>;
 }
 
@@ -60,8 +111,13 @@ function SearchBox({value,onChange,placeholder="Search..."}){
   return <div className="search-wrap"><span aria-hidden="true">⌕</span><input type="search" value={value} onChange={e=>onChange(e.target.value)} placeholder={placeholder} aria-label={placeholder}/></div>;
 }
 function Badge({text}){
-  const colors={default:"#666",Submitted:"#c08b00",Open:"#c08b00","Under Review":"#1a6fa8",Assigned:"#1a6fa8","In Progress":"#9b4a00","Claim Pending":"#9b4a00",Resolved:"#1a7a3a",Rejected:"#b42318","active":"#1a7a3a","suspended":"#b42318","provisioning":"#9b4a00"};
-  return <span className="tag" style={{background:colors[text]||"#666",color:"#fff"}}>{text}</span>;
+  const tones = {
+    Submitted:"pending", Open:"pending", "Under Review":"info", Assigned:"info",
+    "In Progress":"pending", "Claim Pending":"pending", Pending:"pending",
+    Resolved:"positive", Approved:"positive", active:"positive",
+    Rejected:"danger", suspended:"danger", provisioning:"pending",
+  };
+  return <span className="tag" data-tone={tones[text]}>{text}</span>;
 }
 
 /* ─── Route Guards ───────────────────────────── */
@@ -74,16 +130,106 @@ function Protected({children,roles}){
 }
 
 /* ─── Public Pages ───────────────────────────── */
-function Home(){const {user}=useAuth();if(user)return <Navigate to="/dashboard" replace/>;return <>
-  <section className="hv"><div className="wrap hvi"><div><h1>One campus.<br/>Everything in order.</h1><p>Lost belongings, campus issues, class groups and exams, managed in one calm place for students, teachers and the admin office.</p>
-  <div className="row" style={{gap:10,flexWrap:"wrap"}}>
-    <Link className="btn w" to="/login">Log in</Link>
-    <Link className="btn wg" to="/register-campus">Register Campus</Link>
-    </div></div>
-  <svg viewBox="0 0 320 200" role="img" aria-label="Campus building" fill="none" stroke="#fff" strokeWidth="1"><polygon points="30,76 160,20 290,76"/><line x1="40" y1="76" x2="280" y2="76"/><line x1="40" y1="84" x2="280" y2="84"/>{[0,1,2,3,4,5].map(i=><g key={i}><line x1={58+i*41} y1="84" x2={58+i*41} y2="168"/><line x1={70+i*41} y1="84" x2={70+i*41} y2="168"/></g>)}<line x1="30" y1="168" x2="290" y2="168"/><line x1="18" y1="176" x2="302" y2="176"/><line x1="6" y1="184" x2="314" y2="184"/></svg></div></section>
-  <section className="wrap lst">{modules.map(m=><Link className="ln" to="/login" key={m.path}><h3>{m.title}</h3><p>{m.description}</p><span>Explore</span></Link>)}</section>
-  <section className="band"><div className="wrap cols"><div><h3>Students</h3><p>Post and track your own items and reports, join class groups and check your exam seat.</p></div><div><h3>Teachers</h3><p>Verify lost and found claims, manage class learning spaces and view assigned exam duties.</p></div><div><h3>Admin office</h3><p>Manage users, reports, exams, class communities and account access.</p></div></div></section>
-</>}
+function Home() {
+  const {user} = useAuth();
+  const servicesRef = useRef(null);
+  const cancelServiceReveal = useRef(null);
+
+  useEffect(() => () => cancelServiceReveal.current?.(), []);
+
+  if (user) return <Navigate to="/dashboard" replace/>;
+
+  function revealServices(event) {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    cancelServiceReveal.current?.();
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+
+    const cards = [...servicesRef.current.querySelectorAll(".dusk-service-card")];
+    cards.forEach(card => { card.dataset.reveal = "pending"; });
+    let nextStart = 0;
+    let scrollTimer;
+    const observer = new IntersectionObserver(entries => {
+      const visible = entries.filter(entry => entry.isIntersecting)
+        .sort((a, b) => cards.indexOf(a.target) - cards.indexOf(b.target));
+      const now = performance.now();
+      for (const {target} of visible) {
+        observer.unobserve(target);
+        const start = Math.max(now, nextStart);
+        target.style.setProperty("--service-delay", `${start - now}ms`);
+        target.dataset.reveal = "playing";
+        nextStart = start + 200;
+      }
+    }, {threshold: 0.2});
+
+    function waitForScroll() {
+      clearTimeout(scrollTimer);
+      scrollTimer = setTimeout(() => {
+        window.removeEventListener("scroll", waitForScroll);
+        cards.forEach(card => observer.observe(card));
+      }, 100);
+    }
+
+    window.addEventListener("scroll", waitForScroll, {passive:true});
+    waitForScroll();
+    cancelServiceReveal.current = () => {
+      clearTimeout(scrollTimer);
+      window.removeEventListener("scroll", waitForScroll);
+      observer.disconnect();
+      cards.forEach(card => {
+        delete card.dataset.reveal;
+        card.style.removeProperty("--service-delay");
+      });
+    };
+  }
+
+  function moveBackdrop(event) {
+    if (event.pointerType !== "mouse" || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const hero = event.currentTarget;
+    const bounds = hero.getBoundingClientRect();
+    hero.style.setProperty("--hero-x", `${((event.clientX - bounds.left) / bounds.width - 0.5) * -16}px`);
+    hero.style.setProperty("--hero-y", `${((event.clientY - bounds.top) / bounds.height - 0.5) * -10}px`);
+  }
+
+  return <>
+    <section className="dusk-hero" onPointerMove={moveBackdrop} onPointerLeave={({currentTarget}) => {
+      currentTarget.style.removeProperty("--hero-x");
+      currentTarget.style.removeProperty("--hero-y");
+    }}>
+      <div className="dusk-hero-art" aria-hidden="true">
+        <div className="dusk-sky"/>
+        <div className="dusk-orb"/>
+        <div className="dusk-orb dusk-orb-small"/>
+      </div>
+      <div className="wrap dusk-hero-inner">
+        <div className="dusk-hero-copy">
+          <h1>Find your way<br/><em>around campus.</em></h1>
+          <p>Find lost belongings, report campus issues, connect with your class, and check your exam schedule.</p>
+          <div className="row">
+            <Link className="btn" to="/login">Log in <span className="action-arrow" aria-hidden="true">↗</span></Link>
+            <Link className="btn g" to="/register-campus">Register Campus</Link>
+          </div>
+        </div>
+        <a className="btn dusk-explore" href="#campus-services" onClick={revealServices}>Explore services <span className="action-arrow" aria-hidden="true">↓</span></a>
+      </div>
+    </section>
+    <section ref={servicesRef} className="wrap dusk-services" id="campus-services" aria-labelledby="campus-services-title" tabIndex={-1}>
+      <h2 id="campus-services-title">Campus services</h2>
+      <div className="grid">{modules.map(module => (
+        <div className="dusk-service-card" key={module.path}>
+          <Link className="card mod" to="/login">
+            <h3>{module.title}</h3><p>{module.description}</p>
+            <span className="dusk-service-link">Explore <span className="action-arrow" aria-hidden="true">↗</span></span>
+          </Link>
+        </div>
+      ))}</div>
+    </section>
+    <section className="wrap dusk-roles cols">
+      <div><h3>Students</h3><p>Post lost items, report issues, join class groups, and check your exam seat.</p></div>
+      <div><h3>Teachers</h3><p>Verify claims, manage class communities, and view assigned exam duties.</p></div>
+      <div><h3>Campus admins</h3><p>Manage users, reports, exams, and campus account access.</p></div>
+    </section>
+  </>;
+}
 function About(){return <div className="wrap page-content"><h2>About CampusCare</h2><div className="two"><div className="card"><p>CampusCare brings everyday campus services into one organised platform.</p><p>It combines Lost & Found, campus issue reporting, class communities and examination management in one place.</p></div><div className="card"><h3>Role-based access</h3><p className="mut"><b>Students:</b> post items and reports, participate in class groups and view their exam details.<br/><b>Teachers:</b> verify claims, manage assigned classes and view exam duties.<br/><b>Admin:</b> manage users, reports, exams and platform operations.</p></div></div></div>}
 function Contact(){const [form,setForm]=useState({name:"",email:"",message:""});const [msg,setMsg]=useState("");const [busy,setBusy]=useState(false);async function submit(e){e.preventDefault();setBusy(true);setMsg("");try{await api("/api/contact",{method:"POST",body:json(form)});setMsg("Message sent successfully.");setForm({name:"",email:"",message:""});}catch(x){setMsg(x.message)}finally{setBusy(false)}}return <div className="wrap page-content"><h2>Contact us</h2><div className="two"><form className="card" onSubmit={submit}><h3>Send a message</h3><label>Your name</label><input required value={form.name} onChange={e=>setForm({...form,name:e.target.value})}/><label>Email</label><input type="email" required value={form.email} onChange={e=>setForm({...form,email:e.target.value})}/><label>Message</label><textarea rows="4" required value={form.message} onChange={e=>setForm({...form,message:e.target.value})}/><p><button className="btn" disabled={busy}>{busy?"Sending...":"Send message"}</button></p>{msg&&<p className="mut">{msg}</p>}</form><div className="card"><h3>Campus support</h3><p>Phone: <a href="tel:+911412000000">0141 200 0000</a><br/>Hours: Mon to Sat, 9 AM to 5 PM<br/>Office: Admin block, ground floor</p></div></div></div>}
 function Help(){return <div className="wrap page-content"><h2>Help & Support</h2><div className="two"><div className="card"><h3>Getting started</h3><p>Log in with your campus email and password. Your campus code or the university-specific URL will direct you to the right campus workspace.</p><h3>Modules</h3><ul style={{paddingLeft:20,color:"var(--mu)"}}><li><b>Lost & Found:</b> Post lost/found items and submit claims to retrieve belongings.</li><li><b>Campus Reports:</b> Report maintenance, safety or cleanliness issues and track their status.</li><li><b>Community:</b> Access class-specific groups for notes, assignments and discussions.</li><li><b>Examinations:</b> View your exam schedule, seating plan and submit correction requests.</li></ul></div><div className="card"><h3>Role guide</h3><p><b>Student:</b> view personal data, submit reports, access joined communities, use Lost & Found.</p><p><b>Student CR:</b> same as Student, plus add students to class communities and post Notes/Discussions.</p><p><b>Teacher:</b> create/manage communities, post all content types, view exam duties.</p><p><b>Admin:</b> manage campus users, reports, examinations, and view announcements across all communities.</p><h3>Contact admin</h3><p>For account issues, contact your campus administrator. For platform issues, use the Contact page.</p></div></div></div>}
@@ -341,7 +487,7 @@ return <Page title={`Hello, ${user?.name || "User"}`}>
 function AdminDashboard({stats}){
   const s=stats;
   return <>
-    <div className="grid" style={{gridTemplateColumns:"repeat(auto-fit,minmax(160px,1fr))",gap:14,margin:"18px 0"}}>
+    <div className="grid dashboard-stats">
       <StatCard label="Students" value={s.users?.students??0}/>
       <StatCard label="Teachers" value={s.users?.teachers??0}/>
       <StatCard label="Student CRs" value={s.users?.crs??0}/>
@@ -357,7 +503,7 @@ function AdminDashboard({stats}){
 function TeacherDashboard({stats}){
   const s=stats;
   return <>
-    <div className="grid" style={{gridTemplateColumns:"repeat(auto-fit,minmax(160px,1fr))",gap:14,margin:"18px 0"}}>
+    <div className="grid dashboard-stats">
       <StatCard label="My Communities" value={s.communities??0}/>
       <StatCard label="My Reports" value={s.myReports??0}/>
       <StatCard label="Upcoming Duties" value={s.upcomingDuties?.length??0}/>
@@ -369,7 +515,7 @@ function TeacherDashboard({stats}){
 function StudentDashboard({stats,user}){
   const s=stats;
   return <>
-    <div className="grid" style={{gridTemplateColumns:"repeat(auto-fit,minmax(160px,1fr))",gap:14,margin:"18px 0"}}>
+    <div className="grid dashboard-stats">
       <StatCard label="My Reports" value={s.myReports??0}/>
       <StatCard label="Open Reports" value={s.openReports??0}/>
       <StatCard label="My Communities" value={s.communities??0}/>
@@ -379,7 +525,7 @@ function StudentDashboard({stats,user}){
   </>;
 }
 function StatCard({label,value}){
-  return <div className="card" style={{textAlign:"center",padding:20}}><div style={{fontSize:32,fontWeight:600}}>{value}</div><div className="mut" style={{fontSize:14,marginTop:4}}>{label}</div></div>;
+  return <div className="card dashboard-stat"><div className="dashboard-stat-value">{value}</div><div className="mut">{label}</div></div>;
 }
 
 /* ─── Profile ────────────────────────────────── */
@@ -1074,17 +1220,7 @@ async function submitHelpMessage(id) {
       <Notice text={err} />
 
       {success && (
-        <div
-          className="success-message"
-          role="status"
-          style={{
-            padding: "14px 16px",
-            marginBottom: "16px",
-            borderRadius: "6px",
-            background: "#e8f7ed",
-            color: "#176b36",
-          }}
-        >
+        <div className="success-message" role="status">
           {success}
         </div>
       )}
@@ -1118,7 +1254,7 @@ async function submitHelpMessage(id) {
                   "Submitted",
                   "Under Review",
                   "Assigned",
-                  "In Progress",
+                  "In Progress", 
                   "Resolved",
                   "Rejected",
                 ].map((status) => (
@@ -1776,7 +1912,7 @@ function Examinations(){
   </Page>
 }
 
-/* ─── Users ──────────────────────────────────── */
+/* ─── Users*/
 function Users(){
   const [users,setUsers]=useState([]);const [err,setErr]=useState("");const [search,setSearch]=useState("");
   const [form,setForm]=useState({name:"",email:"",password:"",role:"Student",year:1,className:"",section:"",rollNumber:""});
@@ -1940,7 +2076,7 @@ function PlatformConsole(){
   </div>;
 }
 
-/* ─── App Routes ─────────────────────────────── */
+/* ─── App Routes */
 function AppRoutes(){return <Shell><Routes>
   <Route path="/" element={<Home/>}/>
   <Route path="/about" element={<About/>}/>
