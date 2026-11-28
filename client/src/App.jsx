@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { BrowserRouter, Routes, Route, Link, Navigate, useNavigate, useLocation } from "react-router-dom";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { api, API_URL, json } from "./lib/api";
+import HeroBubbles from "./HeroBubbles";
 
 /* ─── Constants ─────────────────────────────── */
 const modules = [
@@ -62,6 +63,12 @@ function Shell({children}) {
     };
   }, [isHome]);
 
+  useLayoutEffect(() => {
+    if (!isHome || loc.hash !== "#top") return;
+    mainRef.current.querySelector("#campus-home-title")?.focus({preventScroll:true});
+    window.scrollTo({top:0});
+  }, [isHome, loc.hash, loc.key]);
+
   return <>
     <header ref={headerRef} className={isHome ? "campus-header campus-header-home" : "campus-header"}><div className="bar">
       <Link className="brand" to={user?"/dashboard":"/"}><span className="campus-mark" aria-hidden="true">✦</span>CampusCare</Link>
@@ -100,7 +107,7 @@ function Shell({children}) {
       </button>
     </div></header>
     <main ref={mainRef}>{children}</main>
-    {!user && <footer className="campus-footer"><div className="wrap"><strong>CampusCare</strong><div><Link to="/">Home</Link><Link to="/about">About</Link><Link to="/contact">Contact</Link></div></div></footer>}
+    {!user && <footer className="campus-footer"><div className="wrap"><strong>{isHome && "© "}CampusCare</strong><div><Link to="/#top">Home</Link><Link to="/about">About</Link><Link to="/contact">Contact</Link></div></div></footer>}
   </>;
 }
 
@@ -197,12 +204,10 @@ function Home() {
     }}>
       <div className="dusk-hero-art" aria-hidden="true">
         <div className="dusk-sky"/>
-        <div className="dusk-orb"/>
-        <div className="dusk-orb dusk-orb-small"/>
       </div>
       <div className="wrap dusk-hero-inner">
         <div className="dusk-hero-copy">
-          <h1>Find your way<br/><em>around campus.</em></h1>
+          <h1 id="campus-home-title" tabIndex={-1}>Find your way<br/><em>around campus.</em></h1>
           <p>Find lost belongings, report campus issues, connect with your class, and check your exam schedule.</p>
           <div className="row">
             <Link className="btn" to="/login">Log in <span className="action-arrow" aria-hidden="true">↗</span></Link>
@@ -211,6 +216,7 @@ function Home() {
         </div>
         <a className="btn dusk-explore" href="#campus-services" onClick={revealServices}>Explore services <span className="action-arrow" aria-hidden="true">↓</span></a>
       </div>
+      <HeroBubbles/>
     </section>
     <section ref={servicesRef} className="wrap dusk-services" id="campus-services" aria-labelledby="campus-services-title" tabIndex={-1}>
       <h2 id="campus-services-title">Campus services</h2>
