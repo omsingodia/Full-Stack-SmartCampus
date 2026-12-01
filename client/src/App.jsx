@@ -4,6 +4,11 @@ import { BrowserRouter, Routes, Route, Link, Navigate, useNavigate, useLocation 
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { api, API_URL, json } from "./lib/api";
 import HeroBubbles from "./HeroBubbles";
+import CampusAssistant from "./CampusAssistant";
+import ClassFiles from "./ClassFiles";
+import CampusNotice from "./CampusNotice";
+import {getCampusSlug} from "./lib/api";
+import AwardPoints from "./AwardPoints";
 
 /* ─── Constants ─────────────────────────────── */
 const modules = [
@@ -23,7 +28,7 @@ const identityOf = (u) =>
 
 /* ─── Shell / Navigation ─────────────────────── */
 function Shell({children}) {
-  const {user,logout}=useAuth(); const loc=useLocation();
+  const {user,token,logout}=useAuth(); const loc=useLocation();
   const active = path => loc.pathname === path || (path !== "/" && loc.pathname.startsWith(path + "/"));
   const isHome = loc.pathname === "/" && !user;
   const headerRef = useRef(null);
@@ -80,6 +85,7 @@ function Shell({children}) {
           <Link className={active("/community")?"on":""} to="/community">Community</Link>
           <Link className={active("/examinations")?"on":""} to="/examinations">Exams</Link>
           {isAdmin(user)&&<Link className={active("/users")?"on":""} to="/users">Users</Link>}
+          <Link className={active("/assistant")?"on":""} to="/assistant">CampusSaathi</Link>
           <Link className={active("/profile")?"on":""} to="/profile">Profile</Link>
           <Link className={active("/help")?"on":""} to="/help">Help</Link>
           <button className="nav-logout" onClick={logout}>Logout</button>
@@ -107,6 +113,8 @@ function Shell({children}) {
       </button>
     </div></header>
     <main ref={mainRef}>{children}</main>
+    {user && <CampusNotice key={token} token={token}/>}
+    {user && loc.pathname!=="/assistant" && <Link className="saathi-launch" to="/assistant">Ask CampusSaathi</Link>}
     {!user && <footer className="campus-footer"><div className="wrap"><strong>{isHome && "© "}CampusCare</strong><div><Link to="/#top">Home</Link><Link to="/about">About</Link><Link to="/contact">Contact</Link></div></div></footer>}
   </>;
 }
@@ -740,7 +748,7 @@ function LostFound(){
 
   async function load(){try{const d=await api(`/api/lost-found?type=${tab}&search=${encodeURIComponent(search)}&limit=50`);setItems(d.items||[])}catch(e){setError(e.message)}}
   useEffect(()=>{load()},[tab]);
-  useEffect(()=>{api("/api/lost-found/claims").then(d=>setClaims(d.claims||[])).catch(()=>{})},[items.length]);
+  useEffect(()=>{api("/api/lost-found/claims").then(d=>setClaims(d.claims||[])).catch(()=>{})},[items]);
 
   async function post(e){e.preventDefault();setBusy(true);setError("");try{
     const fd=new FormData();
@@ -835,6 +843,8 @@ async function sendClaim(id, type = "Ownership") {
           <p>{i.description}</p>
           <div className="row">{(i.images||[]).map((im,n)=><SecureImage key={n} src={im.url||im} alt={i.title}/>)}</div>
           <p className="mut">Posted by {identityOf(i.postedBy)}</p>
+          {isAdmin(user) && i.status === "Resolved" && <AwardPoints kind="return" sourceId={i._id}
+            finders={i.itemType === "Lost" ? claims.filter(c => (c.item?._id || c.item) === i._id && c.claimType === "FoundResponse" && c.status !== "Rejected") : undefined} />}
           <div className="row" style={{flexWrap:"wrap",gap:8}}>
             {i.status!=="Resolved"&&(isOwner(i)||isAdmin(user))&&<button className="btn s" onClick={()=>markResolved(i._id)}>Mark resolved</button>}
             {(isOwner(i)||isAdmin(user))&&<button className="btn s g" onClick={()=>deleteItem(i._id)}>Delete</button>}
@@ -1311,6 +1321,7 @@ async function submitHelpMessage(id) {
                 </div>
 
                 <p>{report.description}</p>
+                {canManageReports && report.status === "Resolved" && <AwardPoints kind="report" sourceId={report._id} />}
 
                 <p className="mut">
                   {report.category} · {report.location} ·{" "}
@@ -1646,14 +1657,44 @@ function Community(){
   async function load(){try{const d=await api("/api/communities");setGroups(d.groups||[])}catch(e){setErr(e.message)}}
   useEffect(()=>{load()},[]);
 
-  // Socket.IO realtime
-  useEffect(()=>{if(!token||!active?._id)return;
-    const socket=io(API_URL,{transports:["websocket"],auth:{token,campusSlug:sessionStorage.getItem("campuscare_campus_slug")||""}});
-    socket.on("connect",()=>socket.emit("join-community",active._id));
-    socket.on("community-post",payload=>{if(payload.communityId===active._id)api(`/api/communities/${active._id}`).then(d=>setActive(d.group)).catch(()=>{});});
-    return()=>socket.disconnect();
-  },[token,active?._id]);
-
+  const [online,setOnline]=useState([]),[typing,setTyping]=useState(""),[reads,setReads]=useState({});
+  const classSocket=useRef(null);
+  const groupId=active?._id;
+  const latest=active?.posts?.at(-1)?._id;
+  useEffect(()=>{
+    let live=true;
+    api("/api/community-reads").then(rows=>{if(live)setReads(prev=>Object.fromEntries([...rows.map(r=>[r.group,r.seen]),...Object.entries(prev)]))}).catch(e=>setErr(e.message));
+    return()=>{live=false};
+  },[]);
+  useEffect(()=>{
+    if(!groupId || !latest || !(active.members||[]).some(m=>String(m._id||m)===String(user.id||user._id)))return;
+    api("/api/community-reads/"+groupId,{method:"POST",body:json({postId:latest})}).then(row=>setReads(prev=>({...prev,[groupId]:row.seen> (prev[groupId]||"")?row.seen:prev[groupId]}))).catch(e=>setErr(e.message));
+  },[groupId,latest]);
+  useEffect(()=>{
+    if(!token)return;
+    let live=true,timer,seq=0;
+    const socket=io(API_URL,{auth:{token,campusSlug:getCampusSlug()}});
+    classSocket.current=socket;setOnline([]);setTyping("");
+    async function refresh(id){
+      const version=++seq;
+      try{
+        const d=await api("/api/communities");
+        if(!live||version!==seq)return;
+        setGroups(d.groups||[]);
+        if(groupId && (!id||id===groupId)){
+          const current=await api("/api/communities/"+groupId);
+          if(live && version===seq)setActive(current.group);
+        }
+      }catch(e){if(live)setErr(e.message)}
+    }
+    socket.on("connect",()=>{if(groupId)socket.emit("join-community",groupId);refresh()});
+    socket.on("class-changed",refresh);
+    socket.on("class-presence",setOnline);
+    socket.on("disconnect",()=>{setOnline([]);setTyping("")});
+    socket.on("class-typing",id=>{setTyping(id);clearTimeout(timer);timer=setTimeout(()=>setTyping(""),1800)});
+    return()=>{live=false;clearTimeout(timer);socket.disconnect();classSocket.current=null};
+  },[token,groupId]);
+  const unread=g=>(g.posts||[]).filter(p=>String(p.author?._id||p.author)!==String(user.id||user._id)&&p.createdAt>(reads[g._id]||"")).length;
   async function create(e){e.preventDefault();try{await api("/api/communities",{method:"POST",body:json({name,...communityMeta})});setName("");setCommunityMeta({year:1,course:"",section:""});load()}catch(e){setErr(e.message)}}
   async function saveEdit(e){e.preventDefault();try{await api(`/api/communities/${active._id}`,{method:"PATCH",body:json(editMeta)});setEditMode(false);const d=await api(`/api/communities/${active._id}`);setActive(d.group);load()}catch(e){setErr(e.message)}}
   async function deleteCommunity(){if(!confirm("Delete this community and all its posts?"))return;try{await api(`/api/communities/${active._id}`,{method:"DELETE"});setActive(null);load()}catch(e){setErr(e.message)}}
@@ -1698,13 +1739,15 @@ function Community(){
           {(isMember(active)||isOwner(active)||isAdmin(user))&&<form onSubmit={addPost}>
             <label>Post type</label>
             <select value={post.type} onChange={e=>setPost({...post,type:e.target.value})}>{postTypes.map(x=><option key={x}>{x}</option>)}</select>
-            <label>Message</label><textarea required value={post.content} onChange={e=>setPost({...post,content:e.target.value})}/>
+            <label>Message</label><textarea required value={post.content} onChange={e=>{setPost({...post,content:e.target.value});classSocket.current?.emit("class-typing")}}/>
+            {typing && <small role="status">{active.members?.find(m=>m._id===typing)?.name || "A classmate"} is typing…</small>}
             <p><button className="btn">Publish</button></p>
           </form>}
         </div>
+        {(isMember(active)||isOwner(active)) && <ClassFiles key={active._id} id={active._id}/>}
         <div className="card"><h3>Members ({active.members?.length||0})</h3>
           {(active.members||[]).map(m=><div className="row" key={m._id} style={{justifyContent:"space-between"}}>
-            <span>{m.name} · {m.role}</span>
+            <span>{m.name} · {m.role} · {online.includes(m._id)?"Online in class":"Offline in class"}</span>
             {isTeacher(user)&&isOwner(active)&&String(m._id)!==String(active.owner?._id||active.owner)&&<button className="btn s g" onClick={()=>removeMember(String(m._id))}>Remove</button>}
           </div>)}
           {(isTeacher(user)||roleOf(user)==="Student CR")&&(isOwner(active)||isMember(active))&&<form onSubmit={addMember}><label>Add a student by campus email</label><input type="email" required value={memberEmail} onChange={e=>setMemberEmail(e.target.value)}/><p><button className="btn s">Add student</button></p></form>}
@@ -1716,7 +1759,7 @@ function Community(){
       </div>:<>
         <button className="btn g s" onClick={()=>setActiveYear(null)}>← All years</button>
         <div className="grid">{groups.filter(g=>g.year===activeYear&&(g.name+" "+(g.members||[]).map(m=>m.name).join(" ")).toLowerCase().includes(search.toLowerCase())).map(g=><div className="card community-card" key={g._id}>
-          <h3>{g.name}</h3><p className="mut">{g.members?.length||0} members · {g.posts?.length||0} posts</p><small>{isMember(g)||isOwner(g)?"Joined":"Not joined"}</small>
+          <h3>{g.name}</h3>{isMember(g)&&unread(g)>0&&<span className="tag">{unread(g)} unread</span>}<p className="mut">{g.members?.length||0} members · {g.posts?.length||0} posts</p><small>{isMember(g)||isOwner(g)?"Joined":"Not joined"}</small>
           <div className="row"><button className="btn s" onClick={()=>open(g)}>Open community</button>{!isMember(g)&&!isOwner(g)&&!isAdmin(user)&&<button className="btn s g" onClick={()=>join(g)}>Join community</button>}</div>
         </div>)}
         {!groups.filter(g=>g.year===activeYear).length&&<p className="mut">No communities for this year yet.</p>}
@@ -2100,6 +2143,7 @@ function AppRoutes(){return <Shell><Routes>
   <Route path="/users" element={<Protected roles={["Admin"]}><Users/></Protected>}/>
   <Route path="/security" element={<Protected roles={["Admin"]}><Security/></Protected>}/>
   <Route path="/data" element={<Protected roles={["Admin"]}><DataBackup/></Protected>}/>
+  <Route path="/assistant" element={<Protected><CampusAssistant/></Protected>}/>
   <Route path="/profile" element={<Protected><Profile/></Protected>}/>
   <Route path="*" element={<Page title="Page not found"><Link to="/">Return home</Link></Page>}/>
 </Routes></Shell>}
