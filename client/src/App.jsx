@@ -1790,10 +1790,12 @@ function ExamChart({ examId }) {
   ) : null;
 }
 
+
 function Examinations(){
   const {user}=useAuth();
   const [data,setData]=useState({exams:[],seats:[],duties:[],requests:[],teachers:[]});
-  const [err,setErr]=useState("");const [tab,setTab]=useState(isAdmin(user)?"Create":isTeacher(user)?"Teachers":"Students");
+  const [err,setErr]=useState("");
+  const [tab,setTab]=useState(isAdmin(user)?"Create":isTeacher(user)?"Teachers":"Students");
   const [search,setSearch]=useState("");
   const [exam,setExam]=useState({year:1,subject:"",date:"",time:""});
   const [examTeacher,setExamTeacher]=useState({teacherEmail:"",hall:""});
@@ -1804,119 +1806,705 @@ function Examinations(){
   const [activeYear,setActiveYear]=useState(null);
   const [editExam,setEditExam]=useState(null);
 
-  async function load(){try{const d=await api("/api/exams");setData(d)}catch(e){setErr(e.message)}}
+  // Bulk seating upload states
+  const [bulkExamId,setBulkExamId]=useState("");
+  const [bulkFile,setBulkFile]=useState(null);
+  const [bulkPreview,setBulkPreview]=useState(null);
+  const [bulkBusy,setBulkBusy]=useState(false);
+
+  async function load(){
+    try{
+      const d=await api("/api/exams");
+      setData(d);
+    }catch(e){
+      setErr(e.message);
+    }
+  }
+
   useEffect(()=>{load()},[]);
 
-  async function saveExam(e){e.preventDefault();try{
-    const d=await api("/api/exams",{method:"POST",body:json({...exam,teacherEmail:examTeacher.teacherEmail,hall:examTeacher.hall})});
-    if(chart.new){const fd=new FormData();fd.append("chart",chart.new);await api(`/api/exams/${d.exam._id}/seating-chart`,{method:"POST",body:fd})}
-    setExam({year:1,subject:"",date:"",time:""});setExamTeacher({teacherEmail:"",hall:""});setChart({new:null});
-    await load();setErr("Examination created successfully.");
-  }catch(e){setErr(e.message)}}
+  async function saveExam(e){
+    e.preventDefault();
+    try{
+      const d=await api("/api/exams",{
+        method:"POST",
+        body:json({
+          ...exam,
+          teacherEmail:examTeacher.teacherEmail,
+          hall:examTeacher.hall
+        })
+      });
 
-  async function saveEditExam(e){e.preventDefault();try{
-    await api(`/api/exams/${editExam._id}`,{method:"PATCH",body:json({year:editExam.year,subject:editExam.subject,date:editExam.date,time:editExam.time})});
-    setEditExam(null);await load();setErr("Exam updated.");
-  }catch(e){setErr(e.message)}}
+      if(chart.new){
+        const fd=new FormData();
+        fd.append("chart",chart.new);
+        await api(`/api/exams/${d.exam._id}/seating-chart`,{
+          method:"POST",
+          body:fd
+        });
+      }
 
-  async function deleteExam(id){if(!confirm("Delete this exam and all its seats and duties?"))return;try{await api(`/api/exams/${id}`,{method:"DELETE"});await load();setErr("Exam deleted.")}catch(e){setErr(e.message)}}
-  async function saveSeat(e){e.preventDefault();try{await api("/api/exams/seating",{method:"POST",body:json(seat)});setSeat({examId:"",studentEmail:"",hall:"",seat:""});load()}catch(e){setErr(e.message)}}
-  async function saveDuty(e){e.preventDefault();try{await api("/api/exams/duties",{method:"POST",body:json(duty)});setDuty({examId:"",teacherEmail:"",hall:"",date:"",time:""});load()}catch(e){setErr(e.message)}}
-  async function changeDuty(id,body){try{await api(`/api/exams/duties/${id}`,{method:"PATCH",body:json(body)});load()}catch(e){setErr(e.message)}}
-  async function requestHelp(e){e.preventDefault();try{await api("/api/exams/requests",{method:"POST",body:json(req)});setReq({examId:"",message:""});load()}catch(e){setErr(e.message)}}
-  async function uploadChart(id,file){if(!file)return;try{const fd=new FormData();fd.append("chart",file);await api(`/api/exams/${id}/seating-chart`,{method:"POST",body:fd});setErr("Seating chart uploaded.")}catch(e){setErr(e.message)}}
+      setExam({year:1,subject:"",date:"",time:""});
+      setExamTeacher({teacherEmail:"",hall:""});
+      setChart({new:null});
+      await load();
+      setErr("Examination created successfully.");
+    }catch(e){
+      setErr(e.message);
+    }
+  }
 
-  const exams=data.exams.filter(x=>(x.subject+" "+x.year+" "+x.time+" "+new Date(x.date).toLocaleDateString()).toLowerCase().includes(search.toLowerCase()));
-  const yearSeats=year=>data.seats.filter(s=>Number(s.exam?.year)===year);
+  async function saveEditExam(e){
+    e.preventDefault();
+    try{
+      await api(`/api/exams/${editExam._id}`,{
+        method:"PATCH",
+        body:json({
+          year:editExam.year,
+          subject:editExam.subject,
+          date:editExam.date,
+          time:editExam.time
+        })
+      });
 
-  return <Page title="Examinations"><Notice text={err}/>
+      setEditExam(null);
+      await load();
+      setErr("Exam updated.");
+    }catch(e){
+      setErr(e.message);
+    }
+  }
+
+  async function deleteExam(id){
+    if(!confirm("Delete this exam and all its seats and duties?"))return;
+
+    try{
+      await api(`/api/exams/${id}`,{method:"DELETE"});
+      await load();
+      setErr("Exam deleted.");
+    }catch(e){
+      setErr(e.message);
+    }
+  }
+
+  async function saveSeat(e){
+    e.preventDefault();
+    try{
+      await api("/api/exams/seating",{
+        method:"POST",
+        body:json(seat)
+      });
+      setSeat({examId:"",studentEmail:"",hall:"",seat:""});
+      await load();
+      setErr("Student seating saved successfully.");
+    }catch(e){
+      setErr(e.message);
+    }
+  }
+
+  // Preview uploaded Excel/CSV without saving
+  async function previewBulkSeats(e){
+    e.preventDefault();
+
+    if(!bulkExamId || !bulkFile){
+      setErr("Please select an exam and an Excel/CSV file.");
+      return;
+    }
+
+    setBulkBusy(true);
+    setErr("");
+    setBulkPreview(null);
+
+    try{
+      const fd=new FormData();
+      fd.append("examId",bulkExamId);
+      fd.append("file",bulkFile);
+
+      const result=await api("/api/exams/seating/bulk/preview",{
+        method:"POST",
+        body:fd
+      });
+
+      setBulkPreview(result);
+    }catch(e){
+      setErr(e.message);
+    }finally{
+      setBulkBusy(false);
+    }
+  }
+
+  // Confirm and save the valid rows
+  async function confirmBulkSave(){
+    if(!bulkExamId || !bulkFile || !bulkPreview)return;
+
+    if(!confirm("Confirm and save the valid student seating rows?"))return;
+
+    setBulkBusy(true);
+    setErr("");
+
+    try{
+      const fd=new FormData();
+      fd.append("examId",bulkExamId);
+      fd.append("file",bulkFile);
+
+      const result=await api("/api/exams/seating/bulk",{
+        method:"POST",
+        body:fd
+      });
+
+      setBulkPreview({
+        ...result,
+        preview:false
+      });
+
+      setErr(
+        `${result.savedCount} seating records saved successfully. ${result.rejectedCount} rows rejected.`
+      );
+
+      await load();
+      setBulkFile(null);
+    }catch(e){
+      setErr(e.message);
+    }finally{
+      setBulkBusy(false);
+    }
+  }
+
+  async function saveDuty(e){
+    e.preventDefault();
+    try{
+      await api("/api/exams/duties",{
+        method:"POST",
+        body:json(duty)
+      });
+      setDuty({examId:"",teacherEmail:"",hall:"",date:"",time:""});
+      await load();
+    }catch(e){
+      setErr(e.message);
+    }
+  }
+
+  async function changeDuty(id,body){
+    try{
+      await api(`/api/exams/duties/${id}`,{
+        method:"PATCH",
+        body:json(body)
+      });
+      await load();
+    }catch(e){
+      setErr(e.message);
+    }
+  }
+
+  async function requestHelp(e){
+    e.preventDefault();
+    try{
+      await api("/api/exams/requests",{
+        method:"POST",
+        body:json(req)
+      });
+      setReq({examId:"",message:""});
+      await load();
+    }catch(e){
+      setErr(e.message);
+    }
+  }
+
+  async function uploadChart(id,file){
+    if(!file)return;
+
+    try{
+      const fd=new FormData();
+      fd.append("chart",file);
+      await api(`/api/exams/${id}/seating-chart`,{
+        method:"POST",
+        body:fd
+      });
+      setErr("Seating chart uploaded.");
+    }catch(e){
+      setErr(e.message);
+    }
+  }
+
+  const exams=data.exams.filter(x=>
+    (x.subject+" "+x.year+" "+x.time+" "+new Date(x.date).toLocaleDateString())
+      .toLowerCase()
+      .includes(search.toLowerCase())
+  );
+
+  const yearSeats=year=>data.seats.filter(
+    s=>Number(s.exam?.year)===year
+  );
+
+  return <Page title="Examinations">
+    <Notice text={err}/>
+
     {!isAdmin(user) && <section className="card" style={{marginBottom:18}}>
       <h3>Exam Schedule & Seating Charts</h3>
       {exams.map(x=><div className="it" key={`public-${x._id}`}>
         <b>{x.subject}</b>
-        <p className="mut">Year {x.year} · {new Date(x.date).toLocaleDateString()} · {x.time}</p>
-        {x.hasSeatingChart ? <ExamChart examId={x._id}/> : <p className="mut">Seating chart has not been uploaded yet.</p>}
+        <p className="mut">
+          Year {x.year} · {new Date(x.date).toLocaleDateString()} · {x.time}
+        </p>
+        {x.hasSeatingChart
+          ? <ExamChart examId={x._id}/>
+          : <p className="mut">Seating chart has not been uploaded yet.</p>}
       </div>)}
       {!exams.length && <p className="mut">No examinations available yet.</p>}
     </section>}
-    <div className="tabs exam-tabs">{(isAdmin(user)?["Create","Students","Teachers"]:isTeacher(user)?["Teachers"]:["Students"]).map(x=><button key={x} className={tab===x?"on":""} onClick={()=>{setTab(x);setSearch("")}}>{x}</button>)}</div>
-    <SearchBox value={search} onChange={setSearch} placeholder="Search exam name, year, hall, student or teacher"/>
+
+    <div className="tabs exam-tabs">
+      {(isAdmin(user)?["Create","Students","Teachers"]:isTeacher(user)?["Teachers"]:["Students"]).map(x=>
+        <button
+          key={x}
+          className={tab===x?"on":""}
+          onClick={()=>{
+            setTab(x);
+            setSearch("");
+          }}
+        >
+          {x}
+        </button>
+      )}
+    </div>
+
+    <SearchBox
+      value={search}
+      onChange={setSearch}
+      placeholder="Search exam name, year, hall, student or teacher"
+    />
 
     {tab==="Create"&&isAdmin(user)&&<div className="two exam-layout">
       <form className="card" onSubmit={editExam?saveEditExam:saveExam}>
         <h3>{editExam?"Edit examination":"Create examination"}</h3>
+
         {editExam?<>
-          <label>Exam name</label><input required value={editExam.subject} onChange={e=>setEditExam({...editExam,subject:e.target.value})}/>
-          <label>Year</label><select value={editExam.year} onChange={e=>setEditExam({...editExam,year:Number(e.target.value)})}>{[1,2,3,4].map(x=><option key={x} value={x}>{x}</option>)}</select>
-          <label>Date</label><input required type="date" value={editExam.date?.slice(0,10)} onChange={e=>setEditExam({...editExam,date:e.target.value})}/>
-          <label>Time</label><input required type="time" value={editExam.time} onChange={e=>setEditExam({...editExam,time:e.target.value})}/>
-          <div className="row"><button className="btn">Save changes</button><button type="button" className="btn g s" onClick={()=>setEditExam(null)}>Cancel</button></div>
+          <label>Exam name</label>
+          <input required value={editExam.subject}
+            onChange={e=>setEditExam({...editExam,subject:e.target.value})}/>
+
+          <label>Year</label>
+          <select value={editExam.year}
+            onChange={e=>setEditExam({...editExam,year:Number(e.target.value)})}>
+            {[1,2,3,4].map(x=><option key={x} value={x}>{x}</option>)}
+          </select>
+
+          <label>Date</label>
+          <input required type="date" value={editExam.date?.slice(0,10)}
+            onChange={e=>setEditExam({...editExam,date:e.target.value})}/>
+
+          <label>Time</label>
+          <input required type="time" value={editExam.time}
+            onChange={e=>setEditExam({...editExam,time:e.target.value})}/>
+
+          <div className="row">
+            <button className="btn">Save changes</button>
+            <button type="button" className="btn g s"
+              onClick={()=>setEditExam(null)}>Cancel</button>
+          </div>
         </>:<>
-          <label>Year</label><select value={exam.year} onChange={e=>setExam({...exam,year:Number(e.target.value)})}>{[1,2,3,4].map(x=><option key={x} value={x}>{x}</option>)}</select>
-          <label>Exam / Subject name</label><input required value={exam.subject} onChange={e=>setExam({...exam,subject:e.target.value})}/>
-          <label>Date</label><input required type="date" value={exam.date} onChange={e=>setExam({...exam,date:e.target.value})}/>
-          <label>Time</label><input required type="time" value={exam.time} onChange={e=>setExam({...exam,time:e.target.value})}/>
-          <div className="subtle-divider"/><h3>Assign teacher duty (optional)</h3>
-          <label>Teacher</label><select value={examTeacher.teacherEmail} onChange={e=>setExamTeacher({...examTeacher,teacherEmail:e.target.value})}><option value="">Select teacher (optional)</option>{(data.teachers||[]).map(t=><option key={t._id} value={t.email}>{t.name} · {t.email}</option>)}</select>
-          <label>Hall number</label><input value={examTeacher.hall} onChange={e=>setExamTeacher({...examTeacher,hall:e.target.value})} placeholder="Hall 101"/>
-          <label>Seating chart image (optional)</label><input type="file" accept="image/png,image/jpeg,image/webp" onChange={e=>setChart({...chart,new:e.target.files?.[0]})}/>
+          <label>Year</label>
+          <select value={exam.year}
+            onChange={e=>setExam({...exam,year:Number(e.target.value)})}>
+            {[1,2,3,4].map(x=><option key={x} value={x}>{x}</option>)}
+          </select>
+
+          <label>Exam / Subject name</label>
+          <input required value={exam.subject}
+            onChange={e=>setExam({...exam,subject:e.target.value})}/>
+
+          <label>Date</label>
+          <input required type="date" value={exam.date}
+            onChange={e=>setExam({...exam,date:e.target.value})}/>
+
+          <label>Time</label>
+          <input required type="time" value={exam.time}
+            onChange={e=>setExam({...exam,time:e.target.value})}/>
+
+          <div className="subtle-divider"/>
+          <h3>Assign teacher duty (optional)</h3>
+
+          <label>Teacher</label>
+          <select value={examTeacher.teacherEmail}
+            onChange={e=>setExamTeacher({...examTeacher,teacherEmail:e.target.value})}>
+            <option value="">Select teacher (optional)</option>
+            {(data.teachers||[]).map(t=>
+              <option key={t._id} value={t.email}>{t.name} · {t.email}</option>
+            )}
+          </select>
+
+          <label>Hall number</label>
+          <input value={examTeacher.hall}
+            onChange={e=>setExamTeacher({...examTeacher,hall:e.target.value})}
+            placeholder="Hall 101"/>
+
+          <label>Seating chart image (optional)</label>
+          <input type="file" accept="image/png,image/jpeg,image/webp"
+            onChange={e=>setChart({...chart,new:e.target.files?.[0]})}/>
+
           <p><button className="btn">Create exam</button></p>
         </>}
       </form>
-      <div className="card"><h3>Existing examinations</h3>
+
+      <div className="card">
+        <h3>Existing examinations</h3>
         {exams.map(x=><div className="it" key={x._id}>
-          <div className="row" style={{justifyContent:"space-between"}}><b>{x.subject}</b><div className="row" style={{gap:6}}><button className="btn s" onClick={()=>setEditExam({...x,date:x.date})}>Edit</button><button className="btn s g" onClick={()=>deleteExam(x._id)}>Delete</button></div></div>
-          <p className="mut">Year {x.year} · {new Date(x.date).toLocaleDateString()} · {x.time}</p>
+          <div className="row" style={{justifyContent:"space-between"}}>
+            <b>{x.subject}</b>
+            <div className="row" style={{gap:6}}>
+              <button className="btn s"
+                onClick={()=>setEditExam({...x,date:x.date})}>Edit</button>
+              <button className="btn s g"
+                onClick={()=>deleteExam(x._id)}>Delete</button>
+            </div>
+          </div>
+          <p className="mut">
+            Year {x.year} · {new Date(x.date).toLocaleDateString()} · {x.time}
+          </p>
           {x.hasSeatingChart&&<ExamChart examId={x._id}/>}
-          <form onSubmit={e=>{e.preventDefault();uploadChart(x._id,chart[x._id])}}><label>Upload / replace seating chart</label><input type="file" accept="image/*" onChange={e=>setChart({...chart,[x._id]:e.target.files?.[0]})}/><button className="btn s">Save chart</button></form>
+          <form onSubmit={e=>{
+            e.preventDefault();
+            uploadChart(x._id,chart[x._id]);
+          }}>
+            <label>Upload / replace seating chart</label>
+            <input type="file" accept="image/*"
+              onChange={e=>setChart({...chart,[x._id]:e.target.files?.[0]})}/>
+            <button className="btn s">Save chart</button>
+          </form>
         </div>)}
         {!exams.length&&<p className="mut">No exams found.</p>}
       </div>
     </div>}
 
-    {tab==="Students"&&<><div className="year-grid">{[1,2,3,4].map(y=><button className="year-card" key={y} onClick={()=>setActiveYear(activeYear===y?null:y)}>Year {y}<small>{yearSeats(y).length} assigned seats</small></button>)}</div>
-      {[1,2,3,4].filter(y=>activeYear===y).map(y=><section className="card exam-year" key={y}><h3>Year {y} students</h3>
-        {data.exams.filter(x=>Number(x.year)===y).map(x=><div className="it" key={x._id}><b>{x.subject}</b><p className="mut">{new Date(x.date).toLocaleDateString()} · {x.time}</p>{x.hasSeatingChart&&<ExamChart examId={x._id}/>}</div>)}
-        {data.seats.filter(s=>Number(s.exam?.year)===y&&(identityOf(s.student)+" "+s.student?.email+" "+s.hall+" "+s.seat+" "+s.exam?.subject).toLowerCase().includes(search.toLowerCase())).map(s=><div className="it" key={s._id}><b>{identityOf(s.student)}</b>
-<p>{s.student?.email} · {s.exam?.subject} · {s.hall} · Seat {s.seat}</p></div>)}
-        {!yearSeats(y).length&&<p className="mut">No students assigned for this year yet.</p>}
-      </section>)}
-      {isAdmin(user)&&<form className="card" onSubmit={saveSeat}><h3>Assign / update student seating</h3>
-        <label>Exam</label><select required value={seat.examId} onChange={e=>setSeat({...seat,examId:e.target.value})}><option value="">Select exam</option>{data.exams.map(x=><option key={x._id} value={x._id}>{x.subject} · Year {x.year}</option>)}</select>
-        <label>Student email</label><input required type="email" value={seat.studentEmail} onChange={e=>setSeat({...seat,studentEmail:e.target.value})}/>
-        <label>Hall number</label><input required value={seat.hall} onChange={e=>setSeat({...seat,hall:e.target.value})}/>
-        <label>Seat number</label><input required value={seat.seat} onChange={e=>setSeat({...seat,seat:e.target.value})}/>
-        <button className="btn">Save seating</button>
+    {tab==="Students"&&<>
+      <div className="year-grid">
+        {[1,2,3,4].map(y=>
+          <button className="year-card" key={y}
+            onClick={()=>setActiveYear(activeYear===y?null:y)}>
+            Year {y}
+            <small>{yearSeats(y).length} assigned seats</small>
+          </button>
+        )}
+      </div>
+
+      {[1,2,3,4].filter(y=>activeYear===y).map(y=>
+        <section className="card exam-year" key={y}>
+          <h3>Year {y} students</h3>
+
+          {data.exams.filter(x=>Number(x.year)===y).map(x=>
+            <div className="it" key={x._id}>
+              <b>{x.subject}</b>
+              <p className="mut">
+                {new Date(x.date).toLocaleDateString()} · {x.time}
+              </p>
+              {x.hasSeatingChart&&<ExamChart examId={x._id}/>}
+            </div>
+          )}
+
+          {data.seats.filter(s=>
+            Number(s.exam?.year)===y &&
+            (identityOf(s.student)+" "+s.student?.email+" "+s.hall+" "+s.seat+" "+s.exam?.subject)
+              .toLowerCase()
+              .includes(search.toLowerCase())
+          ).map(s=>
+            <div className="it" key={s._id}>
+              <b>{identityOf(s.student)}</b>
+              <p>
+                {s.student?.email} · {s.exam?.subject} · {s.hall} · Seat {s.seat}
+              </p>
+            </div>
+          )}
+
+          {!yearSeats(y).length&&
+            <p className="mut">No students assigned for this year yet.</p>}
+        </section>
+      )}
+
+      {isAdmin(user)&&<>
+        {/* Bulk Excel / CSV upload */}
+        <section className="card">
+          <h3>Bulk upload student seating</h3>
+          <p className="mut">
+            Upload an Excel or CSV file to validate and assign seating
+            for multiple students at once.
+          </p>
+
+          <label>Select examination</label>
+          <select
+            value={bulkExamId}
+            onChange={e=>{
+              setBulkExamId(e.target.value);
+              setBulkPreview(null);
+            }}
+          >
+            <option value="">Select exam</option>
+            {data.exams.map(x=>
+              <option key={x._id} value={x._id}>
+                {x.subject} · Year {x.year}
+              </option>
+            )}
+          </select>
+
+          <label>Choose Excel / CSV file</label>
+          <input
+            type="file"
+            accept=".xlsx,.csv"
+            onChange={e=>{
+              setBulkFile(e.target.files?.[0]||null);
+              setBulkPreview(null);
+            }}
+          />
+
+          <p className="mut">
+            Required columns: Student Email or Roll Number, Hall Number,
+            Seat Number. Both email and roll number can also be provided.
+          </p>
+
+          <button
+            type="button"
+            className="btn"
+            disabled={bulkBusy||!bulkExamId||!bulkFile}
+            onClick={previewBulkSeats}
+          >
+            {bulkBusy?"Please wait...":"Preview & Validate"}
+          </button>
+
+          {bulkPreview&&<>
+            <div className="subtle-divider"/>
+            <h3>
+              {bulkPreview.preview?"Upload preview":"Upload result"}
+            </h3>
+
+            <p>
+              Total rows: <b>{bulkPreview.totalRows}</b>
+              {" · "}
+              Valid / Saved: <b>{bulkPreview.validCount??bulkPreview.savedCount}</b>
+              {" · "}
+              Rejected: <b>{bulkPreview.rejectedCount}</b>
+            </p>
+
+            {bulkPreview.preview&&
+              <p className="mut">
+                No seating has been saved yet. Check the rows below before confirming.
+              </p>
+            }
+
+            <div style={{overflowX:"auto"}}>
+              <table style={{width:"100%",borderCollapse:"collapse"}}>
+                <thead>
+                  <tr>
+                    <th style={{textAlign:"left",padding:8}}>Row</th>
+                    <th style={{textAlign:"left",padding:8}}>Student</th>
+                    <th style={{textAlign:"left",padding:8}}>Email</th>
+                    <th style={{textAlign:"left",padding:8}}>Hall</th>
+                    <th style={{textAlign:"left",padding:8}}>Seat</th>
+                    <th style={{textAlign:"left",padding:8}}>Status / Error</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {bulkPreview.results?.map((r,index)=>
+                    <tr key={`${r.row}-${index}`}>
+                      <td style={{padding:8}}>{r.row}</td>
+                      <td style={{padding:8}}>{r.student||"—"}</td>
+                      <td style={{padding:8}}>{r.email||"—"}</td>
+                      <td style={{padding:8}}>{r.hall||"—"}</td>
+                      <td style={{padding:8}}>{r.seat||"—"}</td>
+                      <td style={{padding:8}}>
+                        <span style={{
+                          color:["valid","success"].includes(r.status)
+                            ? "green"
+                            : "crimson"
+                        }}>
+                          {r.status==="valid"?"Valid":r.status==="success"?"Saved":"Rejected"}
+                        </span>
+                        <div className="mut">{r.message}</div>
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {bulkPreview.preview&&bulkPreview.validCount>0&&
+              <button
+                type="button"
+                className="btn"
+                disabled={bulkBusy}
+                onClick={confirmBulkSave}
+              >
+                {bulkBusy?"Saving...":"Confirm & Save Valid Rows"}
+              </button>
+            }
+
+            {!bulkPreview.preview&&
+              <button
+                type="button"
+                className="btn g"
+                onClick={()=>{
+                  setBulkPreview(null);
+                  setBulkFile(null);
+                  setBulkExamId("");
+                }}
+              >
+                Clear upload result
+              </button>
+            }
+          </>}
+        </section>
+
+        {/* Existing manual seat assignment */}
+        <form className="card" onSubmit={saveSeat}>
+          <h3>Assign / update student seating manually</h3>
+
+          <label>Exam</label>
+          <select required value={seat.examId}
+            onChange={e=>setSeat({...seat,examId:e.target.value})}>
+            <option value="">Select exam</option>
+            {data.exams.map(x=>
+              <option key={x._id} value={x._id}>
+                {x.subject} · Year {x.year}
+              </option>
+            )}
+          </select>
+
+          <label>Student email</label>
+          <input required type="email" value={seat.studentEmail}
+            onChange={e=>setSeat({...seat,studentEmail:e.target.value})}/>
+
+          <label>Hall number</label>
+          <input required value={seat.hall}
+            onChange={e=>setSeat({...seat,hall:e.target.value})}/>
+
+          <label>Seat number</label>
+          <input required value={seat.seat}
+            onChange={e=>setSeat({...seat,seat:e.target.value})}/>
+
+          <button className="btn">Save seating</button>
+        </form>
+      </>}
+    </>}
+
+    {tab==="Teachers"&&<>
+      <div className="card">
+        <h3>Teacher directory & duty assignments</h3>
+        {data.duties.filter(d=>
+          (d.teacher?.name+" "+d.teacher?.email+" "+d.hall+" "+d.exam?.subject+" "+d.date)
+            .toLowerCase()
+            .includes(search.toLowerCase())
+        ).map(d=>
+          <div className="it" key={d._id}>
+            <b>{d.teacher?.name} · {d.teacher?.email}</b>
+            <p>
+              {d.exam?.subject||"Exam duty"} · Year {d.year} · {d.hall} ·
+              {new Date(d.date).toLocaleDateString()} · {d.time}
+            </p>
+            {d.exam?.hasSeatingChart&&<ExamChart examId={d.exam._id}/>}
+            {isAdmin(user)&&
+              <select defaultValue={d.teacher?.email||""}
+                onChange={e=>changeDuty(d._id,{teacherEmail:e.target.value})}>
+                <option value="">Change assigned teacher</option>
+                {(data.teachers||[]).map(t=>
+                  <option key={t._id} value={t.email}>
+                    {t.name} · {t.email}
+                  </option>
+                )}
+              </select>
+            }
+          </div>
+        )}
+        {!data.duties.length&&
+          <p className="mut">No teacher duties assigned yet.</p>}
+      </div>
+
+      {isAdmin(user)&&<form className="card" onSubmit={saveDuty}>
+        <h3>Assign / change teacher duty</h3>
+
+        <label>Exam name</label>
+        <select required value={duty.examId}
+          onChange={e=>{
+            const x=data.exams.find(a=>a._id===e.target.value);
+            setDuty({
+              ...duty,
+              examId:e.target.value,
+              date:x?.date?.slice(0,10)||"",
+              time:x?.time||""
+            });
+          }}>
+          <option value="">Select exam</option>
+          {data.exams.map(x=>
+            <option key={x._id} value={x._id}>
+              {x.subject} · Year {x.year}
+            </option>
+          )}
+        </select>
+
+        <label>Teacher</label>
+        <select required value={duty.teacherEmail}
+          onChange={e=>setDuty({...duty,teacherEmail:e.target.value})}>
+          <option value="">Select teacher</option>
+          {(data.teachers||[]).map(t=>
+            <option key={t._id} value={t.email}>
+              {t.name} · {t.email}
+            </option>
+          )}
+        </select>
+
+        <label>Hall number</label>
+        <input required value={duty.hall}
+          onChange={e=>setDuty({...duty,hall:e.target.value})}/>
+
+        <label>Date</label>
+        <input required type="date" value={duty.date}
+          onChange={e=>setDuty({...duty,date:e.target.value})}/>
+
+        <label>Time</label>
+        <input required type="time" value={duty.time}
+          onChange={e=>setDuty({...duty,time:e.target.value})}/>
+
+        <button className="btn">Assign duty</button>
       </form>}
     </>}
 
-    {tab==="Teachers"&&<><div className="card"><h3>Teacher directory & duty assignments</h3>
-      {data.duties.filter(d=>(d.teacher?.name+" "+d.teacher?.email+" "+d.hall+" "+d.exam?.subject+" "+d.date).toLowerCase().includes(search.toLowerCase())).map(d=><div className="it" key={d._id}>
-        <b>{d.teacher?.name} · {d.teacher?.email}</b>
-        <p>{d.exam?.subject||"Exam duty"} · Year {d.year} · {d.hall} · {new Date(d.date).toLocaleDateString()} · {d.time}</p>
-        {d.exam?.hasSeatingChart&&<ExamChart examId={d.exam._id}/>}
-        {isAdmin(user)&&<select defaultValue={d.teacher?.email||""} onChange={e=>changeDuty(d._id,{teacherEmail:e.target.value})}><option value="">Change assigned teacher</option>{(data.teachers||[]).map(t=><option key={t._id} value={t.email}>{t.name} · {t.email}</option>)}</select>}
-      </div>)}
-      {!data.duties.length&&<p className="mut">No teacher duties assigned yet.</p>}
-    </div>
-    {isAdmin(user)&&<form className="card" onSubmit={saveDuty}><h3>Assign / change teacher duty</h3>
-      <label>Exam name</label><select required value={duty.examId} onChange={e=>{const x=data.exams.find(a=>a._id===e.target.value);setDuty({...duty,examId:e.target.value,date:x?.date?.slice(0,10)||"",time:x?.time||""})}}><option value="">Select exam</option>{data.exams.map(x=><option key={x._id} value={x._id}>{x.subject} · Year {x.year}</option>)}</select>
-      <label>Teacher</label><select required value={duty.teacherEmail} onChange={e=>setDuty({...duty,teacherEmail:e.target.value})}><option value="">Select teacher</option>{(data.teachers||[]).map(t=><option key={t._id} value={t.email}>{t.name} · {t.email}</option>)}</select>
-      <label>Hall number</label><input required value={duty.hall} onChange={e=>setDuty({...duty,hall:e.target.value})}/>
-      <label>Date</label><input required type="date" value={duty.date} onChange={e=>setDuty({...duty,date:e.target.value})}/>
-      <label>Time</label><input required type="time" value={duty.time} onChange={e=>setDuty({...duty,time:e.target.value})}/>
-      <button className="btn">Assign duty</button>
-    </form>}
-    </>}
+    {roleOf(user).startsWith("Student")&&
+      <form className="card" onSubmit={requestHelp}>
+        <h3>Exam mistake / correction request</h3>
 
-    {roleOf(user).startsWith("Student")&&<form className="card" onSubmit={requestHelp}><h3>Exam mistake / correction request</h3>
-      <label>Examination</label><select required value={req.examId} onChange={e=>setReq({...req,examId:e.target.value})}><option value="">Select exam</option>{data.exams.map(x=><option key={x._id} value={x._id}>{x.subject}</option>)}</select>
-      <label>Describe the mistake</label><textarea required value={req.message} onChange={e=>setReq({...req,message:e.target.value})}/>
-      <button className="btn">Submit request</button>
-    </form>}
-    {isAdmin(user)&&<section className="card"><h3>Exam help requests</h3>{data.requests.filter(r=>(identityOf(r.student)+" "+r.exam?.subject+" "+r.message).toLowerCase().includes(search.toLowerCase())).map(r=><div className="it" key={r._id}><b>{identityOf(r.student)} · {r.exam?.subject}</b><p>{r.message}</p><Badge text={r.status}/></div>)}</section>}
-  </Page>
+        <label>Examination</label>
+        <select required value={req.examId}
+          onChange={e=>setReq({...req,examId:e.target.value})}>
+          <option value="">Select exam</option>
+          {data.exams.map(x=>
+            <option key={x._id} value={x._id}>{x.subject}</option>
+          )}
+        </select>
+
+        <label>Describe the mistake</label>
+        <textarea required value={req.message}
+          onChange={e=>setReq({...req,message:e.target.value})}/>
+
+        <button className="btn">Submit request</button>
+      </form>
+    }
+
+    {isAdmin(user)&&
+      <section className="card">
+        <h3>Exam help requests</h3>
+        {data.requests.filter(r=>
+          (identityOf(r.student)+" "+r.exam?.subject+" "+r.message)
+            .toLowerCase()
+            .includes(search.toLowerCase())
+        ).map(r=>
+          <div className="it" key={r._id}>
+            <b>{identityOf(r.student)} · {r.exam?.subject}</b>
+            <p>{r.message}</p>
+            <Badge text={r.status}/>
+          </div>
+        )}
+      </section>
+    }
+  </Page>;
 }
+
 
 /* ─── Users*/
 function Users(){
