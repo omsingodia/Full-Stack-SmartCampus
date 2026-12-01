@@ -62,6 +62,9 @@ app.use("/api/reports",reportRoutes);
 app.use("/api/communities",communityRoutes);
 app.use("/api/exams",examRoutes);
 app.use("/api/dashboard",dashboardRoutes);
+app.use("/api/classes/:groupId/files",require("./routes/classFiles"));
+app.use("/api/community-reads",require("./routes/communityReads"));
+app.use("/api/assistant", require("./routes/assistantRoutes"));
 app.use((err,req,res,next)=>{console.error(err.message);res.status(err.status||500).json({success:false,message:err.message||"Internal server error"});});
 io.use(async (socket,next)=>{try{
  const token=socket.handshake.auth?.token;
@@ -80,6 +83,13 @@ io.use(async (socket,next)=>{try{
  }catch(e){next(new Error("Unauthorized socket connection"));}});
 io.on("connection",socket=>{
  socket.join(`user:${socket.data.user.id}`);
+ socket.join(`rewards:${socket.data.user.tenantId}:${socket.data.user.id}`);
+ let lastTyping=0;
+ socket.on("class-typing",()=>{
+   const room=socket.data.classRoom;
+   if(!room || !socket.rooms.has(room) || Date.now()-lastTyping<600)return;
+   lastTyping=Date.now();socket.to(room).emit("class-typing",socket.data.user.id);
+ });
  socket.on("join-community",async communityId=>{
   try { const Community=require("./models/Community");
    const {runWithTenant}=require("./tenancy/context");
@@ -89,7 +99,19 @@ io.on("connection",socket=>{
     allowed=!!(group&&(String(group.owner)===socket.data.user.id||group.members.some(m=>String(m)===socket.data.user.id)));
     resolve();
    }catch(e){reject(e)}}));
-   if(allowed) socket.join(`community:${socket.data.user.tenantId}:${communityId}`);
+   if(allowed){
+     const room="community:"+socket.data.user.tenantId+":"+communityId;
+     await socket.join(room);
+     const broadcastPresence=()=>{
+       const ids=[...(io.sockets.adapter.rooms.get(room)||[])].map(id=>io.sockets.sockets.get(id)?.data.user?.id).filter(Boolean);
+       io.to(room).emit("class-presence",[...new Set(ids)]);
+     };
+     broadcastPresence();
+     if(socket.data.classRoom!==room){
+       socket.data.classRoom=room;
+       socket.once("disconnect",broadcastPresence);
+     }
+   }
   } catch {}
  });
 });

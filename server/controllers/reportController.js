@@ -302,6 +302,7 @@ const assignReportTeam = async (req, res) => {
     report.assignedTeam = assignedTeam;
     report.status = "Assigned";
     await report.save();
+    req.app.get("io")?.to("rewards:"+req.campus._id+":"+report.reportedBy).emit("report-status",{reportId:report.reportId,status:report.status});
     return res.json({ success: true, message: "Report assigned to support team", report });
   } catch (error) {
     console.error("Assign report team error:", error.message);
@@ -418,6 +419,7 @@ const updateReportStatus = async (req, res) => {
 
     await report.save();
 
+    req.app.get("io")?.to("rewards:"+req.campus._id+":"+report.reportedBy).emit("report-status",{reportId:report.reportId,status:report.status});
     return res.status(200).json({
       success: true,
       message: "Report status updated successfully",

@@ -165,6 +165,9 @@ const addPost = async (req, res) => {
     group.posts.push({ type, content, author: req.user._id });
     await group.save();
 
+    cacheDeletePrefix("communities:");
+    const rooms=[...new Set([group.owner,...group.members].map(id=>"rewards:"+req.campus._id+":"+id))];
+    req.app.get("io")?.to(rooms).emit("class-changed",String(group._id));
     const saved = await populateCommunity(Community.findById(group._id));
 
     req.app.get("io")?.to(

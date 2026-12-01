@@ -21,7 +21,11 @@ router.use(protect);
 
 router.get("/images/:imageId", getReportImage);
 
-router.post("/", upload.array("images", 5), createReport);
+const reportLimit = require("express-rate-limit").rateLimit({
+  windowMs: 60*60*1000, limit: 15, keyGenerator: req=>String(req.campus._id)+":"+String(req.user._id),
+  standardHeaders:"draft-7", legacyHeaders:false, message:{message:"Report limit reached. Try again later."}
+});
+router.post("/", reportLimit, upload.array("images", 5), createReport);
 
 router.get(
   "/my",
